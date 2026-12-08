@@ -39,6 +39,7 @@ from .functions import (
     get_pg_stat_monitor_data,
     sanitize_connection_info,
     get_current_database_name,
+    wraparound_risk,
     POSTGRES_CONFIG
 )
 from .version_compat import (
@@ -3958,6 +3959,145 @@ async def get_per_backend_io_stats(database_name: Optional[str] = None, limit: i
     except Exception as e:
         logger.error(f"Failed to get per-backend I/O stats: {e}")
         return f"Error retrieving per-backend I/O statistics: {str(e)}"
+
+
+@mcp.tool()
+async def get_transaction_wraparound_risk(database_name: Optional[str] = None, limit: int = 20) -> str:
+    """
+    [Tool Purpose]: Check how close each database and table is to transaction ID and multixact ID wraparound
+
+    [Exact Functionality]:
+    - Show the age of datfrozenxid and datminmxid for every database that accepts connections
+    - Show the oldest tables by age(relfrozenxid) and mxid_age(relminmxid) in the target database,
+      with their effective autovacuum_freeze_max_age (table storage option or server setting)
+    - Rate each age: ok, notice (autovacuum_freeze_max_age reached), warning (1 billion), critical (1.5 billion)
+    - List what holds back the oldest xmin: old transactions, prepared transactions, replication slots
+
+    [Required Use Cases]:
+    - When user requests "transaction wraparound", "XID wraparound", "datfrozenxid", "freeze age", "multixact age"
+    - When autovacuum shows "to prevent wraparound" or the log warns about wraparound
+    - When checking whether anti-wraparound vacuum is falling behind
+
+    [Strictly Prohibited Use Cases]:
+    - Requests for VACUUM or VACUUM FREEZE execution
+    - Requests for terminating sessions, dropping replication slots or rolling back prepared transactions
+    - Requests for changing autovacuum or freeze settings
+
+    Args:
+        database_name: Target database for the table list (uses default database if omitted)
+        limit: Maximum number of tables and of xmin holders to list (1-100, default 20)
+
+    Returns:
+        Wraparound ages per database and per table with risk levels, and the sessions, prepared
+        transactions and replication slots that hold back the oldest xmin
+    """
+    try:
+        limit = max(1, min(limit, 100))
+        result = []
+
+        db_query = """
+        SELECT
+            d.datname AS database_name,
+            age(d.datfrozenxid)::bigint AS xid_age,
+            mxid_age(d.datminmxid)::bigint AS multixact_age,
+            round(100.0 * age(d.datfrozenxid) / 2147483648, 1) AS percent_of_xid_limit,
+            current_setting('autovacuum_freeze_max_age')::bigint AS autovacuum_freeze_max_age,
+            current_setting('autovacuum_multixact_freeze_max_age')::bigint AS autovacuum_multixact_freeze_max_age
+        FROM pg_database d
+        WHERE d.datallowconn
+        ORDER BY age(d.datfrozenxid) DESC
+        """
+        databases = await execute_query(db_query, database=database_name)
+        for row in databases:
+            row["xid_risk"] = wraparound_risk(row["xid_age"], row["autovacuum_freeze_max_age"])
+            row["multixact_risk"] = wraparound_risk(row["multixact_age"], row["autovacuum_multixact_freeze_max_age"])
+        worst = max(
+            (r for row in databases for r in (row["xid_risk"], row["multixact_risk"])),
+            key=["unknown", "ok", "notice", "warning", "critical"].index,
+            default="ok",
+        )
+        result.append(f"Overall risk: {worst}")
+        result.append("\n" + format_table_data(databases, "Databases by transaction ID age"))
+
+        table_query = """
+        SELECT
+            n.nspname AS schema_name,
+            c.relname AS table_name,
+            c.relkind::text AS kind,
+            age(c.relfrozenxid)::bigint AS xid_age,
+            mxid_age(c.relminmxid)::bigint AS multixact_age,
+            COALESCE(
+                (SELECT split_part(o, '=', 2)::bigint FROM unnest(c.reloptions) AS o
+                 WHERE o LIKE 'autovacuum_freeze_max_age=%'),
+                current_setting('autovacuum_freeze_max_age')::bigint
+            ) AS freeze_max_age,
+            COALESCE(
+                (SELECT split_part(o, '=', 2)::bigint FROM unnest(c.reloptions) AS o
+                 WHERE o LIKE 'autovacuum_multixact_freeze_max_age=%'),
+                current_setting('autovacuum_multixact_freeze_max_age')::bigint
+            ) AS multixact_freeze_max_age
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind IN ('r', 'm', 't')
+          AND c.relpersistence <> 't'
+        ORDER BY age(c.relfrozenxid) DESC
+        LIMIT $1
+        """
+        tables = await execute_query(table_query, [limit], database=database_name)
+        for row in tables:
+            row["xid_risk"] = wraparound_risk(row["xid_age"], row["freeze_max_age"])
+            row["multixact_risk"] = wraparound_risk(row["multixact_age"], row["multixact_freeze_max_age"])
+        result.append("\n" + format_table_data(tables, f"Oldest tables by relfrozenxid age (top {limit})"))
+
+        # What keeps the oldest xmin back. Each part degrades alone: pg_stat_activity hides other users'
+        # rows without pg_read_all_stats, and a standby has no prepared transactions to show.
+        holders = [
+            (
+                "Sessions holding an old transaction ID or snapshot",
+                """
+                SELECT pid, usename AS username, datname AS database_name, state, xact_start,
+                       age(backend_xid)::bigint AS xid_age, age(backend_xmin)::bigint AS xmin_age
+                FROM pg_stat_activity
+                WHERE (backend_xid IS NOT NULL OR backend_xmin IS NOT NULL)
+                  AND pid <> pg_backend_pid()
+                ORDER BY greatest(age(backend_xid), age(backend_xmin)) DESC
+                LIMIT $1
+                """,
+            ),
+            (
+                "Prepared transactions",
+                """
+                SELECT gid, prepared, owner, database AS database_name, age(transaction)::bigint AS xid_age
+                FROM pg_prepared_xacts
+                ORDER BY age(transaction) DESC
+                LIMIT $1
+                """,
+            ),
+            (
+                "Replication slots holding xmin",
+                """
+                SELECT slot_name, slot_type, active,
+                       age(xmin)::bigint AS xmin_age, age(catalog_xmin)::bigint AS catalog_xmin_age
+                FROM pg_replication_slots
+                WHERE xmin IS NOT NULL OR catalog_xmin IS NOT NULL
+                ORDER BY greatest(age(xmin), age(catalog_xmin)) DESC
+                LIMIT $1
+                """,
+            ),
+        ]
+        for title, query in holders:
+            try:
+                rows = await execute_query(query, [limit], database=database_name)
+                result.append("\n" + (format_table_data(rows, title) if rows else f"{title}: none"))
+            except Exception as e:
+                logger.debug(f"{title} query failed: {e}")
+                result.append(f"\n{title}: unavailable ({e})")
+
+        return "\n".join(result)
+
+    except Exception as e:
+        logger.error(f"Failed to get transaction wraparound risk: {e}")
+        return f"Error retrieving transaction wraparound risk: {str(e)}"
 
 
 # =============================================================================

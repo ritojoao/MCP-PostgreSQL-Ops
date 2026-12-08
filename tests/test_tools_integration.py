@@ -35,6 +35,7 @@ get_vacuum_analyze_stats = _fn("get_vacuum_analyze_stats")
 get_table_bloat_analysis = _fn("get_table_bloat_analysis")
 get_database_bloat_overview = _fn("get_database_bloat_overview")
 get_autovacuum_status = _fn("get_autovacuum_status")
+get_transaction_wraparound_risk = _fn("get_transaction_wraparound_risk")
 get_autovacuum_activity = _fn("get_autovacuum_activity")
 get_running_vacuum_operations = _fn("get_running_vacuum_operations")
 get_vacuum_effectiveness_analysis = _fn("get_vacuum_effectiveness_analysis")
@@ -202,6 +203,14 @@ class TestCoreTools:
     async def test_get_database_bloat_overview(self, setup_env):
         result = await get_database_bloat_overview()
         assert_tool_result(result, "get_database_bloat_overview")
+
+    async def test_get_transaction_wraparound_risk(self, setup_env):
+        result = await get_transaction_wraparound_risk(limit=5)
+        assert_tool_result(result, "get_transaction_wraparound_risk")
+        assert "Error" not in result[:200]
+        assert "Overall risk: ok" in result  # a fresh test database is nowhere near wraparound
+        assert "Databases by transaction ID age" in result
+        assert "Oldest tables by relfrozenxid age" in result
 
     async def test_get_autovacuum_status(self, setup_env):
         result = await get_autovacuum_status()
