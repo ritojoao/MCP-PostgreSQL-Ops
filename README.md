@@ -250,6 +250,7 @@ All methods run the same server. Choose one; they are not cumulative.
 | `get_autovacuum_status` | ❌ None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `pg_stat_user_tables` |
 | `get_autovacuum_activity` | ❌ None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `pg_stat_user_tables` |
 | `get_running_vacuum_operations` | ❌ None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `pg_stat_activity` |
+| `get_transaction_wraparound_risk` | ❌ None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `pg_database`, `pg_class`, `pg_stat_activity`, `pg_prepared_xacts`, `pg_replication_slots` |
 | `get_vacuum_effectiveness_analysis` | ❌ None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `pg_stat_user_tables` |
 | `get_lock_monitoring` | ❌ None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `pg_locks`, `pg_stat_activity` |
 | `get_wal_status` | ❌ None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `pg_current_wal_lsn()` |
@@ -856,6 +857,13 @@ Send these requests in order to run a routine review.
   - "Show total estimated bloat and schema sizes."
   - 📋 **Features**: Schema-level aggregation, total bloat estimates, maintenance status
   - 🔧 **PostgreSQL 12-18**: Fully compatible, no extensions required
+- **get_transaction_wraparound_risk**
+  - "How close are we to transaction ID wraparound?"
+  - "Show datfrozenxid and multixact age for every database."
+  - "Which tables have the oldest relfrozenxid?"
+  - "What is holding back the oldest xmin (old transactions, prepared transactions, replication slots)?"
+  - 🔧 **PostgreSQL 12-18**: Fully compatible, no extensions required
+  - Risk levels: `ok`, `notice` (age reached `autovacuum_freeze_max_age`), `warning` (1 billion), `critical` (1.5 billion; the limit is 2.1 billion)
 - **get_autovacuum_status**
   - "Check autovacuum configuration and trigger conditions."
   - "Show tables needing immediate autovacuum attention."

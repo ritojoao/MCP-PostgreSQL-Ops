@@ -236,3 +236,26 @@ def sanitize_connection_info() -> Dict[str, Any]:
     config["password"] = "***"
     return config
 
+
+# Transaction ID wraparound: a 32-bit counter, so a row is lost to wraparound once its age reaches 2^31.
+# PostgreSQL warns when 40 million transactions remain and stops accepting commands at 3 million.
+XID_WRAPAROUND_LIMIT = 2**31
+XID_WARNING_AGE = 1_000_000_000  # about 47% of the limit
+XID_CRITICAL_AGE = 1_500_000_000  # about 70% of the limit
+
+
+def wraparound_risk(age: Optional[int], freeze_max_age: Optional[int]) -> str:
+    """Risk level for a transaction ID (or multixact) age.
+
+    ``critical`` and ``warning`` follow fixed ages, so raising autovacuum_freeze_max_age cannot hide them.
+    ``notice`` means the age has reached autovacuum_freeze_max_age: an anti-wraparound vacuum is due.
+    """
+    if age is None:
+        return "unknown"
+    if age >= XID_CRITICAL_AGE:
+        return "critical"
+    if age >= XID_WARNING_AGE:
+        return "warning"
+    if freeze_max_age is not None and age >= freeze_max_age:
+        return "notice"
+    return "ok"
