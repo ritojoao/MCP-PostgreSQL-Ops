@@ -4,6 +4,7 @@ import os
 from typing import Any, Dict, List, Optional, Union
 import json
 from datetime import datetime
+from decimal import Decimal
 
 # Logger configuration
 logger = logging.getLogger(__name__)
@@ -132,6 +133,17 @@ def format_duration(seconds: Union[int, float, None]) -> str:
 MS_TIME_SUFFIXES = ('_exec_time', 'blk_read_time', 'blk_write_time')
 
 
+def _plain(value: Any) -> Any:
+    """Render Decimal without an exponent.
+
+    asyncpg decodes a numeric such as SUM(bigint) = 50000 as Decimal('5E+4'),
+    and str() of that prints '5E+4', which reads as 5.
+    """
+    if isinstance(value, Decimal) and value.is_finite():
+        return format(value, "f")
+    return value
+
+
 def format_table_data(data: List[Dict[str, Any]], title: str = "") -> str:
     """Convert table data into formatted string."""
     if not data:
@@ -151,7 +163,7 @@ def format_table_data(data: List[Dict[str, Any]], title: str = "") -> str:
                 value = format_duration(value / 1000.0)
             elif isinstance(value, (int, float)) and key.endswith(('_time', '_duration')):
                 value = format_duration(value)
-            result.append(f"{key}: {value}")
+            result.append(f"{key}: {_plain(value)}")
     else:
         # Display multiple records as table format
         headers = list(data[0].keys())
@@ -171,7 +183,7 @@ def format_table_data(data: List[Dict[str, Any]], title: str = "") -> str:
                 elif isinstance(value, (int, float)) and key.endswith(('_time', '_duration')):
                     formatted_row.append(format_duration(value))
                 else:
-                    formatted_row.append(str(value) if value is not None else "NULL")
+                    formatted_row.append(str(_plain(value)) if value is not None else "NULL")
             result.append(" | ".join(formatted_row))
     
     return "\n".join(result)
