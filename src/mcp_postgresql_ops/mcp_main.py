@@ -647,7 +647,7 @@ async def get_table_list(database_name: Optional[str] = None) -> str:
             tablename as table_name,
             tableowner as owner,
             pg_size_pretty(pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(tablename))) as size
-        FROM pg_tables 
+        FROM (SELECT * FROM pg_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pg_tables
         WHERE schemaname NOT IN ('information_schema', 'pg_catalog')
         ORDER BY schemaname, tablename
         """
@@ -1061,7 +1061,7 @@ async def get_database_schema_info(database_name: str, schema_name: Optional[str
                     schemaname,
                     COUNT(*) as table_count,
                     pg_size_pretty(SUM(pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(tablename)))) as total_size
-                FROM pg_tables 
+                FROM (SELECT * FROM pg_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pg_tables
                 WHERE schemaname = $1
                 GROUP BY schemaname
             ),
@@ -1089,7 +1089,7 @@ async def get_database_schema_info(database_name: str, schema_name: Optional[str
                     tableowner::text as object_owner,
                     pg_size_pretty(pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(tablename))) as object_size,
                     'Base table' as object_description
-                FROM pg_tables 
+                FROM (SELECT * FROM pg_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pg_tables
                 WHERE schemaname = $1
                 
                 UNION ALL
@@ -1175,7 +1175,7 @@ async def get_database_schema_info(database_name: str, schema_name: Optional[str
                         schemaname,
                         COUNT(*) as table_count,
                         SUM(pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(tablename))) as total_size_bytes
-                    FROM pg_tables 
+                    FROM (SELECT * FROM pg_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pg_tables
                     GROUP BY schemaname
                 ) t ON n.nspname = t.schemaname
                 LEFT JOIN (
@@ -1372,7 +1372,7 @@ async def get_table_relationships(database_name: str, table_name: Optional[str] 
                     schemaname || '.' || tablename as child_table,
                     schemaname || '.' || tablename as parent_table,
                     'INHERITS' as relationship_type
-                FROM pg_tables pt
+                FROM (SELECT * FROM pg_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pt
                 JOIN pg_inherits i ON i.inhrelid = (quote_ident(pt.schemaname)||'.'||quote_ident(pt.tablename))::regclass::oid
                 JOIN pg_class pc ON i.inhparent = pc.oid
                 JOIN pg_namespace pn ON pc.relnamespace = pn.oid
@@ -1817,7 +1817,7 @@ async def get_table_size_info(schema_name: str = "public", database_name: Option
             pg_size_pretty(pg_indexes_size(quote_ident(schemaname)||'.'||quote_ident(tablename))) as index_size,
             pg_size_pretty(pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(tablename))) as total_size,
             pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(tablename)) as total_size_bytes
-        FROM pg_tables 
+        FROM (SELECT * FROM pg_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pg_tables
         WHERE schemaname = $1
         ORDER BY pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(tablename)) DESC
         """
@@ -2179,7 +2179,7 @@ async def get_table_bloat_analysis(database_name: Optional[str] = None, schema_n
                 WHEN last_vacuum > last_autovacuum THEN 'Recently manual vacuumed'
                 ELSE 'Recently auto vacuumed'
             END as vacuum_status
-        FROM pg_stat_user_tables
+        FROM (SELECT * FROM pg_stat_user_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pg_stat_user_tables
         {schema_filter}
         ORDER BY 
             CASE 
@@ -2288,7 +2288,7 @@ async def get_database_bloat_overview(database_name: Optional[str] = None, limit
             ) as estimated_total_bloat,
             pg_size_pretty(SUM(pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(relname)))::bigint) as total_schema_size,
             COUNT(CASE WHEN last_vacuum IS NULL AND last_autovacuum IS NULL THEN 1 END) as never_vacuumed_tables
-        FROM pg_stat_user_tables
+        FROM (SELECT * FROM pg_stat_user_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pg_stat_user_tables
         GROUP BY schemaname
         HAVING SUM(n_dead_tup) > 0
         ORDER BY 
@@ -2414,7 +2414,7 @@ async def get_autovacuum_status(database_name: Optional[str] = None, schema_name
                 ELSE NULL 
             END as hours_since_autovacuum,
             pg_size_pretty(pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(relname))) as table_size
-        FROM pg_stat_user_tables
+        FROM (SELECT * FROM pg_stat_user_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pg_stat_user_tables
         {where_filter}
         ORDER BY 
             CASE 
@@ -2566,7 +2566,7 @@ async def get_autovacuum_activity(database_name: Optional[str] = None, schema_na
                 ELSE 'Very High Activity'
             END as activity_frequency,
             pg_size_pretty(pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(relname))) as table_size
-        FROM pg_stat_user_tables
+        FROM (SELECT * FROM pg_stat_user_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pg_stat_user_tables
         {where_filter}
         ORDER BY 
             CASE 
@@ -2825,7 +2825,7 @@ async def get_vacuum_effectiveness_analysis(database_name: Optional[str] = None,
                 ELSE 'MODERATE: Needs attention'
             END as vacuum_effectiveness,
             pg_size_pretty(pg_total_relation_size(quote_ident(schemaname)||'.'||quote_ident(relname))) as table_size
-        FROM pg_stat_user_tables
+        FROM (SELECT * FROM pg_stat_user_tables WHERE has_schema_privilege(schemaname, 'USAGE')) AS pg_stat_user_tables
         {where_filter}
         ORDER BY 
             -- Priority: problems first, then by activity level
