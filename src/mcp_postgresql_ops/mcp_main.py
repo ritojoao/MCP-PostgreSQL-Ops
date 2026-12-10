@@ -1369,8 +1369,8 @@ async def get_table_relationships(database_name: str, table_name: Optional[str] 
             ),
             inheritance_info AS (
                 SELECT 
-                    schemaname || '.' || tablename as child_table,
-                    schemaname || '.' || tablename as parent_table,
+                    pt.schemaname || '.' || pt.tablename as child_table,
+                    pn.nspname || '.' || pc.relname as parent_table,
                     'INHERITS' as relationship_type
                 FROM pg_tables pt
                 JOIN pg_inherits i ON i.inhrelid = (quote_ident(pt.schemaname)||'.'||quote_ident(pt.tablename))::regclass::oid
